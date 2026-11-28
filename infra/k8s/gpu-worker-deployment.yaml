@@ -1,0 +1,100 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: swarreel-gpu-worker
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: swarreel-gpu-worker
+  template:
+    metadata:
+      labels:
+        app: swarreel-gpu-worker
+    spec:
+      nodeSelector:
+        cloud.google.com/gke-accelerator: nvidia-l4
+      tolerations:
+        - key: "nvidia.com/gpu"
+          operator: "Equal"
+          value: "present"
+          effect: "NoSchedule"
+      containers:
+        - name: gpu-worker
+          image: REGION-docker.pkg.dev/PROJECT_ID/swarreel-prod-docker/swarreel-backend-gpu:latest
+          ports:
+            - containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: swarreel-config
+          env:
+            - name: GEMINI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: swarreel-secrets
+                  key: GEMINI_API_KEY
+                  optional: true
+            - name: HF_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: swarreel-secrets
+                  key: HF_TOKEN
+                  optional: true
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8080
+            initialDelaySeconds: 20
+            periodSeconds: 15
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 45
+            periodSeconds: 30
+          resources:
+            requests:
+              cpu: "4"
+              memory: "20Gi"
+              nvidia.com/gpu: "1"
+            limits:
+              cpu: "8"
+              memory: "32Gi"
+              nvidia.com/gpu: "1"
+          volumeMounts:
+            - name: model-cache
+              mountPath: /models
+      volumes:
+        - name: model-cache
+          emptyDir:
+            sizeLimit: 80Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: swarreel-gpu-worker
+spec:
+  selector:
+    app: swarreel-gpu-worker
+  ports:
+    - port: 8080
+      targetPort: 8080
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: swarreel-gpu-worker-hpa
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: swarreel-gpu-worker
+  minReplicas: 1
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70

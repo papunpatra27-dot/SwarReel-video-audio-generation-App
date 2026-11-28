@@ -1,0 +1,38 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: swarreel-redis
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: swarreel-redis
+  template:
+    metadata:
+      labels:
+        app: swarreel-redis
+    spec:
+      containers:
+        - name: redis
+          image: redis:7.2-alpine
+          args: ["--appendonly", "yes", "--maxmemory", "1536mb", "--maxmemory-policy", "allkeys-lru"]
+          ports:
+            - containerPort: 6379
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "1000m"
+              memory: "2Gi"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: swarreel-redis
+spec:
+  selector:
+    app: swarreel-redis
+  ports:
+    - port: 6379
+      targetPort: 6379

@@ -1,0 +1,13 @@
+project_id           = "your-gcp-project-id"
+region               = "us-central1"
+zone                 = "us-central1-a"
+environment          = "prod"
+github_repo          = "your-github-username/swarreel"
+enable_gpu_cloud_run = true
+enable_vllm          = true
+enable_gke           = false
+gpu_type             = "nvidia-l4"
+vllm_model           = "Qwen/Qwen2.5-14B-Instruct-AWQ"
+min_instances        = 0
+max_instances        = 10
+redis_memory_size_gb = 2

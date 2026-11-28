@@ -1,0 +1,79 @@
+name: Terraform GCP Infrastructure
+
+on:
+  pull_request:
+    paths:
+      - 'infra/terraform/**'
+      - '.github/workflows/terraform.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'infra/terraform/**'
+      - '.github/workflows/terraform.yml'
+  workflow_dispatch:
+    inputs:
+      deploy_services:
+        description: 'Deploy Cloud Run services (set false for day-0 bootstrap before pushing images)'
+        required: false
+        default: 'true'
+        type: choice
+        options:
+          - 'true'
+          - 'false'
+
+permissions:
+  contents: read
+  id-token: write
+  pull-requests: write
+
+jobs:
+  terraform:
+    name: Validate, Plan & Apply GCP GPU Infra
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra/terraform
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: google-github-actions/auth@v2
+        if: ${{ vars.GCP_PROJECT_ID != '' }}
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: '1.8.5'
+
+      - name: Terraform Format Check
+        run: terraform fmt -check -recursive
+
+      - name: Terraform Init
+        run: terraform init -backend=false
+        if: ${{ vars.GCP_TF_STATE_BUCKET == '' }}
+
+      - name: Terraform Init (Remote GCS State)
+        if: ${{ vars.GCP_TF_STATE_BUCKET != '' }}
+        run: |
+          terraform init -backend-config="bucket=${{ vars.GCP_TF_STATE_BUCKET }}"
+
+      - name: Terraform Validate
+        run: terraform validate
+
+      - name: Terraform Plan
+        if: ${{ vars.GCP_PROJECT_ID != '' }}
+        run: |
+          terraform plan -no-color \
+            -var="project_id=${{ vars.GCP_PROJECT_ID }}" \
+            -var="region=${{ vars.GCP_REGION || 'us-central1' }}" \
+            -var="github_repo=${{ github.repository }}" \
+            -var="enable_gke=${{ vars.ENABLE_GKE || 'false' }}" \
+            -var="deploy_services=${{ github.event.inputs.deploy_services || vars.TF_DEPLOY_SERVICES || 'true' }}" \
+            -out=tfplan
+
+      - name: Terraform Apply (main only)
+        if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.GCP_PROJECT_ID != '' }}
+        run: terraform apply -auto-approve tfplan

@@ -1,0 +1,54 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: swarreel-frontend
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: swarreel-frontend
+  template:
+    metadata:
+      labels:
+        app: swarreel-frontend
+    spec:
+      containers:
+        - name: frontend
+          image: REGION-docker.pkg.dev/PROJECT_ID/swarreel-prod-docker/swarreel-frontend:latest
+          ports:
+            - containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: swarreel-config
+          env:
+            - name: GEMINI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: swarreel-secrets
+                  key: GEMINI_API_KEY
+                  optional: true
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: "500m"
+              memory: "1Gi"
+            limits:
+              cpu: "2"
+              memory: "2Gi"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: swarreel-frontend
+spec:
+  type: LoadBalancer
+  selector:
+    app: swarreel-frontend
+  ports:
+    - port: 80
+      targetPort: 8080

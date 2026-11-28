@@ -1,0 +1,98 @@
+name: Frontend Web & Gateway CI/CD
+
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'server.ts'
+      - 'Dockerfile.frontend'
+      - 'package.json'
+      - '.github/workflows/frontend-cd.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'src/**'
+      - 'server.ts'
+      - 'Dockerfile.frontend'
+      - 'package.json'
+      - '.github/workflows/frontend-cd.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  verify-web:
+    name: Typecheck & Vite Production Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: TypeScript & ESLint Check
+        run: npm run lint
+
+      - name: Production Build
+        run: npm run build
+
+  deploy-web:
+    name: Build & Deploy Frontend Service
+    needs: verify-web
+    if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.GCP_PROJECT_ID != '' }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Configure Artifact Registry Docker Auth
+        run: gcloud auth configure-docker ${{ vars.GCP_REGION || 'us-central1' }}-docker.pkg.dev --quiet
+
+      - name: Build & Push Frontend Image
+        env:
+          REGISTRY: ${{ vars.GCP_REGION || 'us-central1' }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/swarreel-prod-docker
+          TAG: ${{ github.sha }}
+        run: |
+          docker build -f Dockerfile.frontend -t "$REGISTRY/swarreel-frontend:$TAG" -t "$REGISTRY/swarreel-frontend:latest" .
+          docker push "$REGISTRY/swarreel-frontend:$TAG"
+          docker push "$REGISTRY/swarreel-frontend:latest"
+
+      - name: Deploy Cloud Run Frontend
+        env:
+          REGION: ${{ vars.GCP_REGION || 'us-central1' }}
+          REGISTRY: ${{ vars.GCP_REGION || 'us-central1' }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/swarreel-prod-docker
+          TAG: ${{ github.sha }}
+        run: |
+          if gcloud run services describe swarreel-prod-web --region="$REGION" >/dev/null 2>&1; then
+            gcloud run services update swarreel-prod-web \
+              --region="$REGION" \
+              --image="$REGISTRY/swarreel-frontend:$TAG"
+          else
+            echo "swarreel-prod-web not provisioned yet; image pushed to Artifact Registry."
+          fi
+
+      - name: Rollout GKE Frontend (Optional)
+        if: ${{ vars.GCP_GKE_CLUSTER != '' }}
+        env:
+          REGION: ${{ vars.GCP_REGION || 'us-central1' }}
+          REGISTRY: ${{ vars.GCP_REGION || 'us-central1' }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/swarreel-prod-docker
+          TAG: ${{ github.sha }}
+        run: |
+          gcloud container clusters get-credentials "${{ vars.GCP_GKE_CLUSTER }}" --region="$REGION"
+          kubectl -n swarreel set image deployment/swarreel-frontend frontend="$REGISTRY/swarreel-frontend:$TAG"
+          kubectl -n swarreel rollout status deployment/swarreel-frontend --timeout=240s

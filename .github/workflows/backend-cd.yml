@@ -1,0 +1,113 @@
+name: Python Backend & GPU Worker CI/CD
+
+on:
+  pull_request:
+    paths:
+      - 'backend/**'
+      - '.github/workflows/backend-cd.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'backend/**'
+      - '.github/workflows/backend-cd.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  test-python:
+    name: Lint & Test Python Backend
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: 'backend/requirements.txt'
+
+      - name: Install FFmpeg & Test Dependencies
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core
+          pip install --no-cache-dir -r requirements.txt
+
+      - name: Compile & Syntax Check
+        run: python -m py_compile app/main.py cli_engine.py app/services/*.py training/train_speaker.py
+
+      - name: Lint with Ruff
+        run: ruff check app training cli_engine.py tests
+
+      - name: Run Pytest
+        run: pytest -q
+
+  build-and-deploy:
+    name: Build & Deploy Python API + GPU Worker
+    needs: test-python
+    if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.GCP_PROJECT_ID != '' }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Configure Artifact Registry Docker Auth
+        run: gcloud auth configure-docker ${{ vars.GCP_REGION || 'us-central1' }}-docker.pkg.dev --quiet
+
+      - name: Build & Push API & GPU Containers
+        env:
+          REGISTRY: ${{ vars.GCP_REGION || 'us-central1' }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/swarreel-prod-docker
+          TAG: ${{ github.sha }}
+        run: |
+          docker build -f backend/Dockerfile.api -t "$REGISTRY/swarreel-backend-api:$TAG" -t "$REGISTRY/swarreel-backend-api:latest" backend
+          docker push "$REGISTRY/swarreel-backend-api:$TAG"
+          docker push "$REGISTRY/swarreel-backend-api:latest"
+
+          docker build -f backend/Dockerfile.gpu -t "$REGISTRY/swarreel-backend-gpu:$TAG" -t "$REGISTRY/swarreel-backend-gpu:latest" backend
+          docker push "$REGISTRY/swarreel-backend-gpu:$TAG"
+          docker push "$REGISTRY/swarreel-backend-gpu:latest"
+
+      - name: Deploy Cloud Run API & GPU Worker
+        env:
+          REGION: ${{ vars.GCP_REGION || 'us-central1' }}
+          REGISTRY: ${{ vars.GCP_REGION || 'us-central1' }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/swarreel-prod-docker
+          TAG: ${{ github.sha }}
+        run: |
+          if gcloud run services describe swarreel-prod-api --region="$REGION" >/dev/null 2>&1; then
+            gcloud run services update swarreel-prod-api \
+              --region="$REGION" \
+              --image="$REGISTRY/swarreel-backend-api:$TAG"
+          else
+            echo "swarreel-prod-api not provisioned yet; image pushed to Artifact Registry."
+          fi
+
+          if gcloud run services describe swarreel-prod-gpu-worker --region="$REGION" >/dev/null 2>&1; then
+            gcloud run services update swarreel-prod-gpu-worker \
+              --region="$REGION" \
+              --image="$REGISTRY/swarreel-backend-gpu:$TAG"
+          fi
+
+      - name: Rollout GKE GPU Workloads (Optional)
+        if: ${{ vars.GCP_GKE_CLUSTER != '' }}
+        env:
+          REGION: ${{ vars.GCP_REGION || 'us-central1' }}
+          REGISTRY: ${{ vars.GCP_REGION || 'us-central1' }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/swarreel-prod-docker
+          TAG: ${{ github.sha }}
+        run: |
+          gcloud container clusters get-credentials "${{ vars.GCP_GKE_CLUSTER }}" --region="$REGION"
+          kubectl -n swarreel set image deployment/swarreel-backend-api api="$REGISTRY/swarreel-backend-api:$TAG"
+          kubectl -n swarreel set image deployment/swarreel-gpu-worker gpu-worker="$REGISTRY/swarreel-backend-gpu:$TAG"
+          kubectl -n swarreel rollout status deployment/swarreel-backend-api --timeout=300s

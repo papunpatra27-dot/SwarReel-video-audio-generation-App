@@ -1,0 +1,10 @@
+{
+  "name": "SwarReel",
+  "description": "Free long-form video generator and throat-tone-matched Bengali, Hindi, and Indian English to US accent voice studio for Web and Android.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

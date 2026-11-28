@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: swarreel-config
+data:
+  ENVIRONMENT: "production"
+  LLM_PROVIDER: "auto"
+  VLLM_BASE_URL: "http://swarreel-vllm.swarreel.svc.cluster.local:8000"
+  VLLM_MODEL: "Qwen/Qwen2.5-14B-Instruct-AWQ"
+  REDIS_URL: "redis://swarreel-redis.swarreel.svc.cluster.local:6379/0"
+  PYTHON_BACKEND_URL: "http://swarreel-gpu-worker.swarreel.svc.cluster.local:8080"
+  ENABLE_GPU_MODELS: "true"
+  ENABLE_GPU_VIDEO_GEN: "true"
+  MODEL_CACHE_DIR: "/models"
+  MAX_CONCURRENT_GPU_JOBS: "4"
+  MAX_CONCURRENT_RENDER_JOBS: "6"
+  MAX_CONCURRENT_TRAINING_JOBS: "2"
+  GCS_BUCKET: "REPLACE_WITH_ARTIFACTS_BUCKET"
